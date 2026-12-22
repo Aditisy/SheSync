@@ -337,17 +337,30 @@ def profile():
  if not 1<=len(name)<=100:raise ValueError('Enter a name of 1–100 characters.')
  with db() as c:c.execute('UPDATE users SET name=?,stage=? WHERE id=?',(name,str(d.get('stage','Adult'))[:100],session['user_id']))
  return jsonify(success=True)
-def predict_cycle(records,default=29,today=None):
- today=today or datetime.now(TZ).date();records=sorted(records,key=lambda r:r['start']);starts=[parse_day(r['start']) for r in records]
- lengths=[(b-a).days for a,b in zip(starts,starts[1:])]
- avg=round(sum(lengths)/len(lengths)) if lengths else int(default)
- if not lengths and not 15<=avg<=180:raise ValueError('Default estimate must be between 15 and 180 days.')
- if lengths and avg<1:raise ValueError('Period start dates must be distinct.')
- if not starts:return {'average':avg,'basis':'default estimate','history':records,'lengths':[],'next_period':None,'phase':'Not set up','variation':None}
+PREDICTION_MARGIN_DAYS=int(os.getenv('PREDICTION_MARGIN_DAYS','2'))
+
+def predict_cycle(records,default=29,today=None,margin=PREDICTION_MARGIN_DAYS):
+ """Build a calendar-only estimate from actual saved period starts.
+
+ Dates are `date` values (not datetimes), so month ends, leap years and India
+ time-zone boundaries are handled without time-of-day shifts. Intervals outside
+ the supported 15�180-day cycle range remain in history but are not used to
+ personalise the average.
+ """
+ today=today or datetime.now(TZ).date();default=int(default);margin=int(margin)
+ if not 15<=default<=180:raise ValueError('Default estimate must be between 15 and 180 days.')
+ if not 0<=margin<=14:raise ValueError('Prediction margin must be between 0 and 14 days.')
+ records=sorted(records,key=lambda r:r['start']);starts=[parse_day(r['start']) for r in records]
+ if len(set(starts))!=len(starts):raise ValueError('Period start dates must be distinct.')
+ raw_lengths=[(b-a).days for a,b in zip(starts,starts[1:])]
+ lengths=[days for days in raw_lengths if 15<=days<=180]
+ avg=round(sum(lengths)/len(lengths)) if lengths else default
+ if not starts:return {'average':avg,'basis':'default estimate','history':records,'lengths':[],'valid_intervals':0,'next_period':None,'period_window_start':None,'period_window_end':None,'prediction_margin_days':margin,'current_date':today.isoformat(),'phase':'Not set up','variation':None}
  last=starts[-1];next_day=last+timedelta(days=avg);elapsed=(today-last).days;lastrec=records[-1];duration=(parse_day(lastrec['end'])-last).days+1 if lastrec.get('end') else 5
  phase='Menstrual' if elapsed<duration else 'Follicular' if today<next_day-timedelta(days=16) else 'Ovulation estimate' if today<=next_day-timedelta(days=12) else 'Luteal'
  if elapsed>=avg:phase='Prediction due or overdue'
- return {'average':avg,'basis':f'{len(lengths)} observed cycle'+('s' if len(lengths)!=1 else '') if lengths else 'default estimate — record a second start date','history':records,'lengths':lengths,'next_period':next_day.isoformat(),'last':last.isoformat(),'day':elapsed+1,'days_remaining':(next_day-today).days,'phase':phase,'fertile_start':(next_day-timedelta(days=19)).isoformat(),'fertile_end':(next_day-timedelta(days=12)).isoformat(),'ovulation':(next_day-timedelta(days=14)).isoformat(),'variation':max(lengths)-min(lengths) if lengths else None,'period_duration':duration,'irregular':len(lengths)>1 and max(lengths)-min(lengths)>7,'note':'Calendar estimates only; not contraception or confirmation of ovulation.'}
+ basis=f'{len(lengths)} observed cycle'+('s' if len(lengths)!=1 else '') if lengths else ('default estimate � record a second start date' if len(starts)==1 else 'default estimate � no valid observed intervals yet')
+ return {'average':avg,'basis':basis,'history':records,'lengths':lengths,'valid_intervals':len(lengths),'next_period':next_day.isoformat(),'period_window_start':(next_day-timedelta(days=margin)).isoformat(),'period_window_end':(next_day+timedelta(days=margin)).isoformat(),'prediction_margin_days':margin,'current_date':today.isoformat(),'last':last.isoformat(),'day':elapsed+1,'days_remaining':(next_day-today).days,'phase':phase,'fertile_start':(next_day-timedelta(days=19)).isoformat(),'fertile_end':(next_day-timedelta(days=12)).isoformat(),'ovulation':(next_day-timedelta(days=14)).isoformat(),'variation':max(lengths)-min(lengths) if lengths else None,'period_duration':duration,'irregular':len(lengths)>1 and max(lengths)-min(lengths)>7,'note':'Calendar estimates only; not contraception or confirmation of ovulation.'}
 def user_cycle(uid):
  with db() as c:
   rec=[dict(r) for r in c.execute('SELECT start,end FROM periods WHERE user_id=? ORDER BY start',(uid,))];setting=c.execute('SELECT cycle_length FROM settings WHERE user_id=?',(uid,)).fetchone()

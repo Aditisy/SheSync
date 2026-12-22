@@ -26,6 +26,18 @@ class Integration(unittest.TestCase):
   self.assertEqual(self.call('/api/periods',{'start':(datetime.now(api.TZ).date()+timedelta(days=1)).isoformat()}).status_code,400)
   self.assertEqual(self.call('/api/periods',{'start':'2026-09-20','end':'2026-09-19'}).status_code,400)
   self.assertEqual(self.client.get('/api/periods').json['next_period'],'2026-11-07')
+ def test_01b_cycle_prediction_windows_and_calendar_boundaries(self):
+  one=api.predict_cycle([{'start':'2026-11-21','end':None}],29,today=date(2026,11,30))
+  self.assertEqual(one['average'],29);self.assertEqual(one['next_period'],'2026-12-20');self.assertEqual(one['period_window_start'],'2026-12-18');self.assertEqual(one['period_window_end'],'2026-12-22');self.assertIn('default estimate',one['basis']);self.assertEqual(one['day'],10)
+  two=api.predict_cycle([{'start':'2026-01-31','end':None},{'start':'2026-03-01','end':None}],29,today=date(2026,3,5))
+  self.assertEqual(two['lengths'],[29]);self.assertEqual(two['next_period'],'2026-03-30');self.assertEqual(two['period_window_start'],'2026-03-28');self.assertEqual(two['period_window_end'],'2026-04-01')
+  leap=api.predict_cycle([{'start':'2024-01-31','end':None},{'start':'2024-02-29','end':None},{'start':'2024-03-29','end':None}],29,today=date(2024,3,30))
+  self.assertEqual(leap['average'],29);self.assertEqual(leap['next_period'],'2024-04-27');self.assertEqual(leap['period_window_start'],'2024-04-25')
+  varied=api.predict_cycle([{'start':'2026-01-01','end':None},{'start':'2026-01-29','end':None},{'start':'2026-02-28','end':None},{'start':'2026-03-30','end':None}],29,today=date(2026,4,1))
+  self.assertEqual(varied['average'],29);self.assertEqual(varied['variation'],2);self.assertEqual(varied['next_period'],'2026-04-28')
+  overdue=api.predict_cycle([{'start':'2026-01-01','end':None}],29,today=date(2026,2,1));self.assertEqual(overdue['phase'],'Prediction due or overdue');self.assertEqual(overdue['day'],32)
+  with self.assertRaisesRegex(ValueError,'distinct'):api.predict_cycle([{'start':'2026-01-01','end':None},{'start':'2026-01-01','end':None}],29,today=date(2026,1,2))
+  with self.assertRaises(ValueError):api.predict_cycle([{'start':'not-a-date','end':None}],29,today=date(2026,1,2))
  def test_02_auth_and_logs(self):
   anon=api.app.test_client();self.assertEqual(anon.get('/api/periods').status_code,401)
   with api.db() as c:row=c.execute('SELECT password_hash FROM users').fetchone()
