@@ -245,13 +245,13 @@ class Integration(unittest.TestCase):
  def test_15_open_data_clinic_result_is_not_fabricated(self):
   from unittest.mock import patch
   nominatim=[{'lat':'12.9716','lon':'77.5946'}]
-  overpass={'elements':[{'type':'node','id':123,'lat':12.9717,'lon':77.5947,'tags':{'name':'Source supplied clinic','amenity':'clinic','addr:street':'Source Street','addr:city':'Bengaluru','phone':'+91 80 1234 5678','website':'https://clinic.example.test'}}]}
+  overpass={'elements':[{'type':'node','id':123,'lat':12.9717,'lon':77.5947,'tags':{'name':'Source supplied gynaecology clinic','amenity':'clinic','healthcare:speciality':'gynaecology','addr:street':'Source Street','addr:city':'Bengaluru','phone':'+91 80 1234 5678','website':'https://clinic.example.test'}}]}
   with patch('backend_api.public_json',side_effect=[nominatim,overpass]):
    response=self.call('/api/clinics/search',{'city':'Bengaluru','area':'','specialty':'Gynecologist'})
   self.assertEqual(response.status_code,200,response.json)
   self.assertEqual(response.json['source'],'OpenStreetMap public listings')
   clinic=response.json['clinics'][0]
-  self.assertEqual(clinic['name'],'Source supplied clinic')
+  self.assertEqual(clinic['name'],'Source supplied gynaecology clinic')
   self.assertEqual(clinic['phone'],'+91 80 1234 5678')
   self.assertEqual(clinic['website'],'https://clinic.example.test')
   self.assertIn('Source Street',clinic['address'])
@@ -261,14 +261,20 @@ class Integration(unittest.TestCase):
   fallback=[
    RuntimeError('overpass timeout'),
    {'address':{'city':'Bengaluru'}},
-   [{'osm_type':'node','osm_id':99,'display_name':'Source Hospital, Bengaluru','namedetails':None,'extratags':None}]
+   [{'osm_type':'node','osm_id':99,'display_name':'Source Gynaecology Hospital, Bengaluru','namedetails':None,'extratags':{'healthcare:speciality':'gynaecology'}}]
   ]
   with patch('backend_api.public_json',side_effect=fallback):
    response=self.call('/api/clinics/search',{'latitude':12.97,'longitude':77.59,'specialty':'Gynecologist'})
   self.assertEqual(response.status_code,200,response.json)
   self.assertEqual(response.json['source'],'OpenStreetMap public listings via Nominatim')
-  self.assertEqual(response.json['clinics'][0]['name'],'Source Hospital')
+  self.assertEqual(response.json['clinics'][0]['name'],'Source Gynaecology Hospital')
 
+ def test_16b_gynaecology_filter_and_distance_sorting(self):
+  self.assertTrue(api.gynecology_listing('Clinic',{'healthcare:speciality':'gynaecology'}))
+  self.assertTrue(api.gynecology_listing('Clinic',{'healthcare:speciality':'obstetrics'}))
+  self.assertFalse(api.gynecology_listing('General Hospital',{'amenity':'hospital'}))
+  self.assertFalse(api.gynecology_listing('Pharmacy',{'amenity':'pharmacy'}))
+  self.assertLess(api.clinic_distance_km(12.9716,77.5946,12.9720,77.5948),1)
  def test_17_test_reminder_has_html_and_plain_body(self):
   content,plain=api.email_providers.message('reader@example.test','Your SheSync test reminder is ready.\nTake a moment to check in with yourself today.','direct:1:body-check','/api/reminders/unsubscribe/test-token')
   self.assertIn('Your SheSync test reminder',content)

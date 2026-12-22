@@ -134,27 +134,36 @@ def clinic_address(tags):
  return ', '.join(x for x in parts if x)
 def clinic_search_key(latitude,longitude,city,area,specialty):
  return '|'.join((f'{latitude:.3f}' if latitude is not None else '',f'{longitude:.3f}' if longitude is not None else '',city.casefold(),area.casefold(),specialty.casefold()))
+GYNECOLOGY_PATTERN=re.compile(r'gyne?colog|gynaecolog|obstetric|maternity|women[\s-]*(?:health|care)',re.I)
+
+def clinic_distance_km(latitude,longitude,item_lat,item_lon):
+ if None in (latitude,longitude,item_lat,item_lon):return None
+ radius=6371.0088;lat1,lon1,lat2,lon2=map(math.radians,(latitude,longitude,float(item_lat),float(item_lon)))
+ return radius*2*math.asin(math.sqrt(math.sin((lat2-lat1)/2)**2+math.cos(lat1)*math.cos(lat2)*math.sin((lon2-lon1)/2)**2))
+def gynecology_listing(name,tags):
+ searchable=' '.join(str(tags.get(k,'') or '') for k in ('healthcare:speciality','healthcare','amenity','name','description'))+' '+name
+ return bool(GYNECOLOGY_PATTERN.search(searchable))
 def nominatim_clinics(city,area,latitude,longitude,specialty):
- """Return only fields supplied by Nominatim when Overpass is busy."""
+ """Use public search only for named gynecology/obstetrics listings."""
  locality=' '.join(x for x in (area,city) if x).strip()
  if not locality and latitude is not None:
   reverse=public_json('https://nominatim.openstreetmap.org/reverse?'+urllib.parse.urlencode({'lat':latitude,'lon':longitude,'format':'jsonv2'}))
   address=reverse.get('address',{})
   locality=str(address.get('city') or address.get('town') or address.get('village') or address.get('county') or '').strip()
- if not locality:raise RuntimeError('No city or locality was available for a public clinic search. Use Google Maps or enter a city.')
- rows=public_json('https://nominatim.openstreetmap.org/search?'+urllib.parse.urlencode({'q':'hospital '+locality,'format':'jsonv2','limit':'20','namedetails':'1','extratags':'1'}))
+ if not locality:raise RuntimeError('No city or locality was available for a gynecology search. Use Google Maps or enter a city.')
+ rows=public_json('https://nominatim.openstreetmap.org/search?'+urllib.parse.urlencode({'q':'gynecologist '+locality,'format':'jsonv2','limit':'30','namedetails':'1','extratags':'1'}))
  clinics=[];seen=set()
  for row in rows:
   identifier='nominatim_'+str(row.get('osm_type',''))+'_'+str(row.get('osm_id',''))
   if identifier in seen:continue
   seen.add(identifier);details=row.get('namedetails') or {};extra=row.get('extratags') or {}
   name=str(details.get('name') or row.get('name') or str(row.get('display_name','')).split(',')[0]).strip()
-  if not name:continue
+  if not name or not gynecology_listing(name,extra):continue
   phone=str(extra.get('phone') or extra.get('contact:phone') or '').strip()[:80];website=str(extra.get('website') or extra.get('contact:website') or '').strip()[:500]
   if website and not re.fullmatch(r'https?://[^\s]+',website):website=''
-  address=str(row.get('display_name','')).strip()[:500];destination=address or name
-  clinics.append({'id':identifier,'name':name[:160],'specialty':'Public healthcare listing','address':address,'phone':phone,'website':website,'source':'OpenStreetMap public listing via Nominatim','directions':'https://www.google.com/maps/dir/?api=1&destination='+urllib.parse.quote(destination)})
- return clinics
+  address=str(row.get('display_name','')).strip()[:500];destination=address or name;distance=clinic_distance_km(latitude,longitude,row.get('lat'),row.get('lon'))
+  clinics.append({'id':identifier,'name':name[:160],'specialty':'Gynecology / obstetrics public listing','address':address,'phone':phone,'website':website,'source':'OpenStreetMap public listing via Nominatim','distance_km':round(distance,1) if distance is not None else None,'directions':'https://www.google.com/maps/dir/?api=1&destination='+urllib.parse.quote(destination)})
+ return sorted(clinics,key=lambda c:(c['distance_km'] is None,c['distance_km'] or 0))[:20]
 @app.post('/api/clinics/search')
 @authenticated
 def clinics_search():
@@ -165,7 +174,7 @@ def clinics_search():
  except (TypeError,ValueError):raise ValueError('Location coordinates are invalid.')
  if latitude is not None and not (-90<=latitude<=90 and longitude is not None and -180<=longitude<=180):raise ValueError('Location coordinates are invalid.')
  if latitude is None and not (city or area):raise ValueError('Enter a city or area, or allow location access.')
- if specialty not in ('Gynecologist','Obstetrician',"Women's health clinic",'Fertility specialist'):raise ValueError('Choose a listed specialty.')
+ if specialty!='Gynecologist':raise ValueError('This search is limited to gynecology and obstetrics listings.')
  wait=reserve_limits([('clinic-search:user:'+str(session['user_id']),10,60)])
  if wait:return jsonify(error='Please wait '+str(wait)+' seconds before another live clinic search.',retry_after_seconds=wait),429
  key=clinic_search_key(latitude,longitude,city,area,specialty);cached=CLINIC_CACHE.get(key)
@@ -177,7 +186,7 @@ def clinics_search():
    latitude=float(place[0]['lat']);longitude=float(place[0]['lon'])
   # A compact radius keeps the public service responsive in dense cities.
   radius=3000
-  query='[out:json][timeout:8];nwr["amenity"~"^(clinic|doctors|hospital)$"]["name"](around:%d,%.6f,%.6f);out center tags 20;'%(radius,latitude,longitude)
+  query='[out:json][timeout:8];(nwr["healthcare:speciality"~"gyne?colog|gynaecolog|obstetric|maternity|women",i]["name"](around:%d,%.6f,%.6f);nwr["name"~"gyne?colog|gynaecolog|obstetric|maternity|women.?s health",i](around:%d,%.6f,%.6f););out center tags 30;'%(radius,latitude,longitude,radius,latitude,longitude)
   try:raw=public_json('https://overpass-api.de/api/interpreter','POST',urllib.parse.urlencode({'data':query}).encode('utf-8'),'application/x-www-form-urlencoded')
   except RuntimeError:
    clinics=nominatim_clinics(city,area,latitude,longitude,specialty)
@@ -186,16 +195,18 @@ def clinics_search():
   seen=set();clinics=[]
   for item in raw.get('elements',[]):
    tags=item.get('tags',{});name=str(tags.get('name','')).strip();identifier=str(item.get('type',''))+'/'+str(item.get('id',''))
-   if not name or identifier in seen:continue
+   if not name or identifier in seen or not gynecology_listing(name,tags):continue
    seen.add(identifier);phone=str(tags.get('contact:phone') or tags.get('phone') or '').strip()[:80];website=str(tags.get('contact:website') or tags.get('website') or '').strip()[:500]
    if website and not re.fullmatch(r'https?://[^\s]+',website):website=''
    item_lat=item.get('lat',item.get('center',{}).get('lat'));item_lon=item.get('lon',item.get('center',{}).get('lon'))
    address=clinic_address(tags)
    if not address:address=str(tags.get('addr:full') or tags.get('description') or '').strip()[:500]
    if not address and item_lat is not None:address=f'{float(item_lat):.5f}, {float(item_lon):.5f}'
-   clinic_specialty=str(tags.get('healthcare:speciality') or tags.get('healthcare') or tags.get('amenity') or specialty).replace('_',' ').title()[:120]
-   clinics.append({'id':'osm_'+identifier.replace('/','_'),'name':name[:160],'specialty':clinic_specialty,'address':address[:500],'phone':phone,'website':website,'source':'OpenStreetMap public listing','directions':'https://www.google.com/maps/dir/?api=1&destination='+urllib.parse.quote(address or name)})
-  result={'clinics':clinics,'source':'OpenStreetMap public listings','location':{'latitude':latitude,'longitude':longitude},'notice':'Details come from public OpenStreetMap tags and may be incomplete. Verify specialty, contact details and availability with the clinic.'}
+   clinic_specialty=str(tags.get('healthcare:speciality') or 'Gynecology / obstetrics public listing').replace('_',' ').title()[:120]
+   distance=clinic_distance_km(latitude,longitude,item_lat,item_lon)
+   clinics.append({'id':'osm_'+identifier.replace('/','_'),'name':name[:160],'specialty':clinic_specialty,'address':address[:500],'phone':phone,'website':website,'source':'OpenStreetMap public listing','distance_km':round(distance,1) if distance is not None else None,'directions':'https://www.google.com/maps/dir/?api=1&destination='+urllib.parse.quote(address or name)})
+  clinics.sort(key=lambda c:(c['distance_km'] is None,c['distance_km'] or 0))
+  result={'clinics':clinics,'source':'OpenStreetMap public listings','location':{'latitude':latitude,'longitude':longitude},'notice':'Only map listings tagged as gynecology, obstetrics, maternity, or women’s health are shown. Contact details and availability must be confirmed with the clinic.'}
   CLINIC_CACHE[key]=(time.time(),result);return jsonify(**result,cached=False)
  except RuntimeError as error:
   app.logger.warning('Open-data clinic lookup unavailable: %s',error.__cause__ or error)
